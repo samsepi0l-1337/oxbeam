@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxbeam_core::{Actor, ActorRef, Context, ExitReason};
-use oxbeam_supervisor::{ChildSpec, DynamicSupervisor, Shutdown, Supervisor};
+use oxbeam_supervisor::{ChildSpec, DynamicSupervisor, Shutdown, StartError, Supervisor};
 
 type Workers = Arc<Mutex<Vec<ActorRef<Worker>>>>;
 const LIMIT: Duration = Duration::from_secs(9);
@@ -63,12 +63,9 @@ async fn mx01_duplicate_static_ids_are_rejected_without_live_children() {
             bounded(supervisor.stop()).await;
             None
         }
-        Err(error) => Some(format!("{error:?}")),
+        Err(error) => Some(error),
     };
-    assert!(
-        matches!(&error, Some(text) if text.contains("Duplicate") && text.contains('a')),
-        "expected duplicate id error, got {error:?}"
-    );
+    assert_eq!(error, Some(StartError::DuplicateId("a".into())));
     assert!(
         workers
             .lock()

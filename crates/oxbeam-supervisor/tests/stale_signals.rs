@@ -61,14 +61,14 @@ async fn processes(s: &SupervisorRef, ids: &[&str]) -> Vec<Process> {
 }
 
 fn crash(workers: &Workers, process: &Process) {
-    workers
+    let worker = workers
         .lock()
         .unwrap()
         .iter()
         .find(|worker| worker.pid() == process.pid())
         .unwrap()
-        .cast(())
-        .unwrap();
+        .clone();
+    let _ = worker.cast(());
 }
 
 async fn group_case(strategy: Strategy, ids: &[&'static str], crash_indices: [usize; 2]) {
