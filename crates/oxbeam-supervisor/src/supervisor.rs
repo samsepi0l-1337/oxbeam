@@ -1,10 +1,13 @@
 use crate::{ChildSpec, Restart, Shutdown, StartError, Strategy, SupervisorError};
 use oxbeam_core::{Actor, ActorRef, Context, ExitReason, Pid, Process};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
+
+// Allow long-running child starts and shutdowns to complete (up to 24 hours).
+pub(crate) const MANAGEMENT_CALL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(crate) struct ChildState {
     pub(crate) spec: ChildSpec,
@@ -285,6 +288,12 @@ impl SupervisorBuilder {
     }
     /// Starts the supervisor.
     pub async fn start(self) -> Result<SupervisorRef, StartError> {
+        let mut ids = HashSet::new();
+        for child in &self.children {
+            if !ids.insert(child.id()) {
+                return Err(StartError::DuplicateId(child.id().to_owned()));
+            }
+        }
         let (tx, rx) = oneshot::channel();
         let actor = SupervisorActor {
             children: self
@@ -322,6 +331,9 @@ impl SupervisorBuilder {
                     .map(|s| s.process())
                     .map_err(|e| match e {
                         StartError::ChildFailed { reason, .. } => reason,
+                        StartError::DuplicateId(id) => {
+                            ExitReason::Error(format!("duplicate child id: {id}"))
+                        }
                     })
             }
         })
@@ -358,7 +370,7 @@ impl SupervisorRef {
     pub async fn terminate_child(&self, id: &str) -> Result<(), SupervisorError> {
         match self
             .actor
-            .call(Call::TerminateId(id.into()))
+            .call_timeout(Call::TerminateId(id.into()), MANAGEMENT_CALL_TIMEOUT)
             .await
             .map_err(SupervisorError::Call)?
         {
@@ -370,7 +382,7 @@ impl SupervisorRef {
     pub async fn restart_child(&self, id: &str) -> Result<Process, SupervisorError> {
         match self
             .actor
-            .call(Call::RestartId(id.into()))
+            .call_timeout(Call::RestartId(id.into()), MANAGEMENT_CALL_TIMEOUT)
             .await
             .map_err(SupervisorError::Call)?
         {

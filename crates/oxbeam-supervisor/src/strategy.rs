@@ -32,6 +32,10 @@ pub enum Shutdown {
     /// Wait before killing.
     Timeout(Duration),
     /// Wait indefinitely.
+    ///
+    /// The supervisor waits for shutdown in its own handler. A child that
+    /// calls its supervisor from its stop path waits until that work ends,
+    /// as in OTP.
     Infinity,
 }
 impl Default for Shutdown {

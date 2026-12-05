@@ -13,6 +13,9 @@ pub struct ChildSpec {
 }
 impl ChildSpec {
     /// Creates a child specification with default policies.
+    ///
+    /// The supervisor waits for the start closure in its own handler. A start
+    /// closure that calls its supervisor waits until that work ends, as in OTP.
     pub fn new<F, Fut>(id: impl Into<String>, start: F) -> Self
     where
         F: Fn() -> Fut + Send + Sync + 'static,
@@ -44,7 +47,6 @@ impl ChildSpec {
 }
 impl fmt::Debug for ChildSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = &self.start;
         f.debug_struct("ChildSpec")
             .field("id", &self.id)
             .field("restart", &self.restart)

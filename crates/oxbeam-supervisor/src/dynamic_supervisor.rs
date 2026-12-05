@@ -1,4 +1,4 @@
-use crate::supervisor::{Call, Reply, SupervisorActor};
+use crate::supervisor::{Call, MANAGEMENT_CALL_TIMEOUT, Reply, SupervisorActor};
 use crate::{ChildSpec, StartError, Strategy, SupervisorError};
 use oxbeam_core::{ActorRef, ExitReason, Pid, Process};
 use std::{collections::VecDeque, time::Duration};
@@ -73,7 +73,7 @@ impl DynamicSupervisorRef {
     pub async fn start_child(&self, spec: ChildSpec) -> Result<Process, SupervisorError> {
         match self
             .actor
-            .call(Call::Start(spec))
+            .call_timeout(Call::Start(spec), MANAGEMENT_CALL_TIMEOUT)
             .await
             .map_err(SupervisorError::Call)?
         {
@@ -85,7 +85,7 @@ impl DynamicSupervisorRef {
     pub async fn terminate_child(&self, pid: Pid) -> Result<(), SupervisorError> {
         match self
             .actor
-            .call(Call::TerminatePid(pid))
+            .call_timeout(Call::TerminatePid(pid), MANAGEMENT_CALL_TIMEOUT)
             .await
             .map_err(SupervisorError::Call)?
         {

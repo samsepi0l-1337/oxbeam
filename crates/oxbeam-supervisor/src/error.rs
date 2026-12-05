@@ -3,6 +3,9 @@ use oxbeam_core::{CallError, ExitReason};
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
+    /// Two children have the same identifier.
+    #[error("duplicate child id: {0}")]
+    DuplicateId(String),
     /// A child failed to start.
     #[error("child {id} failed to start: {reason}")]
     ChildFailed {
