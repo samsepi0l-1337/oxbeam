@@ -7,9 +7,9 @@ type StartFn = dyn Fn() -> StartFuture + Send + Sync;
 #[derive(Clone)]
 pub struct ChildSpec {
     id: String,
-    start: Arc<StartFn>,
-    restart: Restart,
-    shutdown: Shutdown,
+    pub(crate) start: Arc<StartFn>,
+    pub(crate) restart: Restart,
+    pub(crate) shutdown: Shutdown,
 }
 impl ChildSpec {
     /// Creates a child specification with default policies.
