@@ -1,0 +1,24 @@
+[package]
+name = "oxbeam"
+description = "Elixir/OTP philosophy for Rust: lightweight processes, let-it-crash supervision trees, registries and parallel tasks for highly available services."
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oxbeam-core.workspace = true
+oxbeam-supervisor.workspace = true
+oxbeam-registry.workspace = true
+oxbeam-task.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+futures-util.workspace = true
+
+[lints]
+workspace = true

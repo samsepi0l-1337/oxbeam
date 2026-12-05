@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/samsepi0l-1337/oxbeam"
+authors = ["oxbeam contributors"]
+keywords = ["actor", "supervisor", "erlang", "elixir", "otp"]
+categories = ["concurrency", "asynchronous"]
+
+[workspace.dependencies]
+oxbeam-core = { path = "crates/oxbeam-core", version = "0.1.0" }
+oxbeam-supervisor = { path = "crates/oxbeam-supervisor", version = "0.1.0" }
+oxbeam-registry = { path = "crates/oxbeam-registry", version = "0.1.0" }
+oxbeam-task = { path = "crates/oxbeam-task", version = "0.1.0" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
