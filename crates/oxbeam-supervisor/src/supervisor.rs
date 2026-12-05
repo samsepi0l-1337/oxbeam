@@ -54,9 +54,10 @@ async fn shutdown(process: Process, policy: Shutdown) {
 }
 impl SupervisorActor {
     async fn stop_at(&mut self, index: usize, ctx: &mut Context<Self>) {
-        if let Some(p) = self.children[index].process.take() {
+        if let Some(p) = self.children[index].process.clone() {
             ctx.unlink(&p);
             shutdown(p, self.children[index].spec.shutdown).await;
+            self.children[index].process = None;
         }
     }
     async fn start_at(
