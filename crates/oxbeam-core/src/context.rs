@@ -3,8 +3,16 @@ use crate::{Actor, ActorRef, ExitReason, MonitorRef, Pid, Process, spawn};
 pub struct Context<A: Actor> {
     myself: ActorRef<A>,
     trapping: bool,
+    pub(crate) reason: Option<ExitReason>,
 }
 impl<A: Actor> Context<A> {
+    pub(crate) fn new(myself: ActorRef<A>) -> Self {
+        Self {
+            myself,
+            trapping: false,
+            reason: None,
+        }
+    }
     /// Returns the actor identifier.
     pub fn pid(&self) -> Pid {
         self.myself.pid()
@@ -18,7 +26,9 @@ impl<A: Actor> Context<A> {
         self.myself.process()
     }
     /// Stops after the current handler.
-    pub fn stop(&mut self, _reason: ExitReason) {}
+    pub fn stop(&mut self, reason: ExitReason) {
+        self.reason = Some(reason);
+    }
     /// Sets exit trapping.
     pub fn trap_exits(&mut self, trap: bool) {
         self.trapping = trap;
@@ -28,17 +38,25 @@ impl<A: Actor> Context<A> {
         self.trapping
     }
     /// Links a process.
-    pub fn link(&mut self, _other: &Process) {}
+    pub fn link(&mut self, other: &Process) {
+        self.process().link(other);
+    }
     /// Removes a link.
-    pub fn unlink(&mut self, _other: &Process) {}
+    pub fn unlink(&mut self, other: &Process) {
+        self.process().unlink(other);
+    }
     /// Monitors a process.
-    pub fn monitor(&mut self, _other: &Process) -> MonitorRef {
-        MonitorRef(0)
+    pub fn monitor(&mut self, other: &Process) -> MonitorRef {
+        self.process().monitor(other)
     }
     /// Removes a monitor.
-    pub fn demonitor(&mut self, _monitor: MonitorRef) {}
+    pub fn demonitor(&mut self, monitor: MonitorRef) {
+        self.process().demonitor(monitor);
+    }
     /// Spawns a linked actor.
     pub fn spawn_link<B: Actor>(&mut self, actor: B) -> ActorRef<B> {
-        spawn(actor)
+        let child = spawn(actor);
+        self.link(&child.process());
+        child
     }
 }

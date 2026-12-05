@@ -1,11 +1,7 @@
 use crate::{Actor, CallError, ExitReason, Pid, Process, SendError};
 use std::{fmt, future::Future, time::Duration};
 use tokio::sync::mpsc;
-#[expect(
-    dead_code,
-    reason = "mailbox messages are used by the later implementation"
-)]
-enum Envelope<A: Actor> {
+pub(crate) enum Envelope<A: Actor> {
     Call(A::Call, tokio::sync::oneshot::Sender<A::Reply>),
     Cast(A::Cast),
 }
@@ -15,12 +11,8 @@ pub struct ActorRef<A: Actor> {
     sender: mpsc::UnboundedSender<Envelope<A>>,
 }
 impl<A: Actor> ActorRef<A> {
-    pub(crate) fn new() -> Self {
-        let (sender, _) = mpsc::unbounded_channel();
-        Self {
-            process: Process::new(),
-            sender,
-        }
+    pub(crate) fn new(process: Process, sender: mpsc::UnboundedSender<Envelope<A>>) -> Self {
+        Self { process, sender }
     }
     /// Default call timeout.
     pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,20 +29,31 @@ impl<A: Actor> ActorRef<A> {
         self.process.is_alive()
     }
     /// Sends a request and waits for its reply.
-    pub async fn call(&self, _msg: A::Call) -> Result<A::Reply, CallError> {
-        Err(CallError::NoProc)
+    pub async fn call(&self, msg: A::Call) -> Result<A::Reply, CallError> {
+        self.call_timeout(msg, Self::DEFAULT_CALL_TIMEOUT).await
     }
     /// Sends a request with a timeout.
     pub async fn call_timeout(
         &self,
-        _msg: A::Call,
-        _timeout: Duration,
+        msg: A::Call,
+        timeout: Duration,
     ) -> Result<A::Reply, CallError> {
-        Err(CallError::NoProc)
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !self.is_alive() || self.sender.send(Envelope::Call(msg, tx)).is_err() {
+            return Err(CallError::NoProc);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err(CallError::Exited(self.process.wait().await)),
+            Err(_) => Err(CallError::Timeout),
+        }
     }
     /// Sends a one-way message.
-    pub fn cast(&self, _msg: A::Cast) -> Result<(), SendError> {
-        Err(SendError)
+    pub fn cast(&self, msg: A::Cast) -> Result<(), SendError> {
+        if !self.is_alive() {
+            return Err(SendError);
+        }
+        self.sender.send(Envelope::Cast(msg)).map_err(|_| SendError)
     }
     /// Requests a graceful stop.
     pub fn stop(&self, reason: ExitReason) {
