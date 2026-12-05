@@ -15,6 +15,8 @@ oxbeam-core.workspace = true
 oxbeam-supervisor.workspace = true
 oxbeam-registry.workspace = true
 oxbeam-task.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

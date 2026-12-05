@@ -41,6 +41,7 @@ dependencies = [
  "oxbeam-registry",
  "oxbeam-supervisor",
  "oxbeam-task",
+ "thiserror",
  "tokio",
 ]
 
