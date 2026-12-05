@@ -1,6 +1,7 @@
-use crate::TaskError;
-use futures_util::Stream;
+use crate::{Task, TaskError};
+use futures_util::{Stream, StreamExt, stream};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Options for concurrent task streams.
@@ -50,9 +51,9 @@ impl StreamOptions {
 }
 /// Runs asynchronous work for each input as a stream.
 pub fn async_stream<I, F, Fut, T>(
-    _inputs: I,
-    _options: StreamOptions,
-    _f: F,
+    inputs: I,
+    options: StreamOptions,
+    mut f: F,
 ) -> impl Stream<Item = Result<T, TaskError>> + Send + 'static
 where
     I: IntoIterator,
@@ -62,13 +63,29 @@ where
     Fut: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    futures_util::stream::empty()
+    let work = stream::iter(inputs).map(move |item| {
+        let future = f(item);
+        async move {
+            let task = Task::spawn(future);
+            match options.timeout {
+                Some(timeout) => task.join_timeout(timeout).await,
+                None => task.await,
+            }
+        }
+    });
+    let limit = options.max_concurrency;
+    assert!(limit > 0, "max_concurrency must be nonzero");
+    if options.ordered {
+        work.buffered(limit).left_stream()
+    } else {
+        work.buffer_unordered(limit).right_stream()
+    }
 }
 /// Runs blocking work for each input as a stream.
 pub fn blocking_stream<I, F, T>(
-    _inputs: I,
-    _options: StreamOptions,
-    _f: F,
+    inputs: I,
+    options: StreamOptions,
+    f: F,
 ) -> impl Stream<Item = Result<T, TaskError>> + Send + 'static
 where
     I: IntoIterator,
@@ -77,5 +94,31 @@ where
     F: Fn(I::Item) -> T + Send + Sync + 'static,
     T: Send + 'static,
 {
-    futures_util::stream::empty()
+    let limit = options.max_concurrency;
+    assert!(limit > 0, "max_concurrency must be nonzero");
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(limit));
+    let f = Arc::new(f);
+    let work = stream::iter(inputs).map(move |item| {
+        let f = Arc::clone(&f);
+        let semaphore = Arc::clone(&semaphore);
+        async move {
+            let permit = semaphore
+                .acquire_owned()
+                .await
+                .expect("stream semaphore is never closed");
+            let task = Task::spawn_blocking(move || {
+                let _permit = permit;
+                f(item)
+            });
+            match options.timeout {
+                Some(timeout) => task.join_timeout(timeout).await,
+                None => task.await,
+            }
+        }
+    });
+    if options.ordered {
+        work.buffered(limit).left_stream()
+    } else {
+        work.buffer_unordered(limit).right_stream()
+    }
 }
