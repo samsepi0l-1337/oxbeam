@@ -70,7 +70,10 @@ pub enum CallNamedError {
 }
 /// Calls an actor by name, resolving the name again on each retry.
 ///
-/// Delivery is at least once: a call retried after a timeout can run twice.
+/// Retries can run a handler more than once after a timeout or an exit;
+/// side effects before a crash are not rolled back. A failed call may never
+/// reach a handler. The message is cloned for each attempt, and a zero
+/// deadline makes no attempt.
 pub async fn call_named<K, A>(
     registry: &Registry<K, ActorRef<A>>,
     key: &K,
@@ -85,7 +88,9 @@ where
     let start = tokio::time::Instant::now();
     let mut attempts: u32 = 0;
     let mut last = None;
-    let mut delay = policy.initial_backoff.min(policy.max_backoff);
+    let minimum = Duration::from_millis(1);
+    let max_backoff = policy.max_backoff.max(minimum);
+    let mut delay = policy.initial_backoff.max(minimum).min(max_backoff);
     loop {
         let remaining = policy.deadline.saturating_sub(start.elapsed());
         if remaining.is_zero() {
@@ -97,16 +102,19 @@ where
                 continue;
             }
             attempts = attempts.saturating_add(1);
-            match actor
-                .call_timeout(msg.clone(), policy.attempt_timeout.min(remaining))
-                .await
+            match tokio::time::timeout(
+                remaining,
+                actor.call_timeout(msg.clone(), policy.attempt_timeout.min(remaining)),
+            )
+            .await
             {
-                Ok(reply) => return Ok(reply),
-                Err(error) => last = Some(error),
+                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Err(error)) => last = Some(error),
+                Err(_) => last = Some(CallError::Timeout),
             }
         }
         let remaining = policy.deadline.saturating_sub(start.elapsed());
         tokio::time::sleep(delay.min(remaining)).await;
-        delay = delay.saturating_mul(2).min(policy.max_backoff);
+        delay = delay.saturating_mul(2).min(max_backoff);
     }
 }

@@ -18,6 +18,8 @@ pub struct Backoff {
     pub max: Duration,
     /// Stable running time after which the delay resets.
     pub reset_after: Duration,
+    /// Maximum time allowed for each restart attempt.
+    pub start_timeout: Duration,
 }
 impl Default for Backoff {
     fn default() -> Self {
@@ -25,6 +27,7 @@ impl Default for Backoff {
             initial: Duration::from_millis(10),
             max: Duration::from_secs(5),
             reset_after: Duration::from_secs(30),
+            start_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -51,8 +54,17 @@ impl Backoff {
         self.reset_after = d;
         self
     }
+    /// Sets the maximum time allowed for each restart attempt.
+    #[must_use]
+    pub fn start_timeout(mut self, d: Duration) -> Self {
+        self.start_timeout = d;
+        self
+    }
 }
 /// Root of an application supervision tree.
+///
+/// Dropping every [`ApplicationRef`] does not stop the loop; call
+/// [`ApplicationRef::stop`] to stop it.
 pub struct Application;
 impl Application {
     /// Starts the root supervisor from `factory`.
@@ -72,11 +84,21 @@ impl Application {
             stop,
             done,
         });
-        tokio::spawn(run(factory, backoff, root, Arc::clone(&shared), stop_rx));
+        let done_guard = DoneGuard(shared.done.clone());
+        tokio::spawn(run(
+            factory,
+            backoff,
+            root,
+            Arc::clone(&shared),
+            stop_rx,
+            done_guard,
+        ));
         Ok(ApplicationRef { shared })
     }
 }
 /// Handle to an application and its root supervisor.
+///
+/// Dropping every handle does not stop the loop; call [`Self::stop`] to stop it.
 #[derive(Clone, Debug)]
 pub struct ApplicationRef {
     shared: Arc<Shared>,
@@ -89,12 +111,21 @@ struct Shared {
     done: watch::Sender<bool>,
 }
 
+struct DoneGuard(watch::Sender<bool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
 async fn run<F>(
     factory: F,
     backoff: Backoff,
     mut root: SupervisorRef,
     shared: Arc<Shared>,
     mut stop: watch::Receiver<bool>,
+    _done_guard: DoneGuard,
 ) where
     F: Fn() -> SupervisorBuilder + Send + Sync + 'static,
 {
@@ -146,6 +177,13 @@ async fn run<F>(
                     return;
                 }
                 result = &mut attempt => result,
+                _ = tokio::time::sleep(backoff.start_timeout) => {
+                    attempt.abort();
+                    if let Ok(Ok(next)) = attempt.await {
+                        next.stop().await;
+                    }
+                    continue;
+                }
             };
             match result {
                 Ok(Ok(next)) => {
@@ -176,7 +214,7 @@ impl ApplicationRef {
             .expect("application root lock poisoned")
             .clone()
     }
-    /// Returns the number of root restarts.
+    /// Returns the number of root exits that triggered a restart.
     pub fn restarts(&self) -> u64 {
         self.shared.restarts.load(Ordering::Relaxed)
     }
