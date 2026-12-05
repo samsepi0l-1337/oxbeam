@@ -56,6 +56,7 @@ where
     ///
     /// Panics outside a tokio runtime when spawning the exit watcher.
     pub fn register(&self, key: K, process: &Process, value: V) -> Result<(), RegisterError> {
+        let handle = tokio::runtime::Handle::current();
         let mut state = self
             .inner
             .state
@@ -76,7 +77,7 @@ where
         if !state.watchers.contains(&pid) {
             let inner = Arc::downgrade(&self.inner);
             let wait = process.wait();
-            tokio::spawn(async move {
+            handle.spawn(async move {
                 wait.await;
                 if let Some(inner) = inner.upgrade() {
                     let mut state = inner.state.lock().expect("registry state lock poisoned");
