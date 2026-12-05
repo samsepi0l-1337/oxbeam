@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 // Allow long-running child starts and shutdowns to complete (up to 24 hours).
 pub(crate) const MANAGEMENT_CALL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -36,6 +37,40 @@ pub(crate) enum Reply {
     Process(Result<Process, SupervisorError>),
 }
 
+struct StartGuard(Option<JoinHandle<Result<Process, ExitReason>>>);
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            tokio::spawn(async move {
+                if let Ok(Ok(process)) = handle.await {
+                    process.kill();
+                }
+            });
+        }
+    }
+}
+
+async fn start_child_guarded(spec: &ChildSpec) -> Result<Process, ExitReason> {
+    let start = spec.start.clone();
+    let mut guard = StartGuard(Some(tokio::spawn(async move { start().await })));
+    let result = guard.0.as_mut().expect("start handle present").await;
+    guard.0.take();
+    match result {
+        Ok(result) => result,
+        Err(err) if err.is_panic() => {
+            let payload = err.into_panic();
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "unknown panic".into());
+            Err(ExitReason::Panic(message))
+        }
+        Err(_) => Err(ExitReason::Killed),
+    }
+}
+
 async fn shutdown(process: Process, policy: Shutdown) {
     match policy {
         Shutdown::BrutalKill => process.kill(),
@@ -65,7 +100,7 @@ impl SupervisorActor {
         index: usize,
         ctx: &mut Context<Self>,
     ) -> Result<Process, ExitReason> {
-        let p = (self.children[index].spec.start)().await?;
+        let p = start_child_guarded(&self.children[index].spec).await?;
         ctx.link(&p);
         self.children[index].process = Some(p.clone());
         Ok(p)
