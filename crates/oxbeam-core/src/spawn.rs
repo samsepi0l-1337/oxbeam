@@ -158,14 +158,31 @@ fn launch<A: Actor>(mut actor: A) -> (ActorRef<A>, oneshot::Receiver<Result<(), 
 pub fn spawn<A: Actor>(actor: A) -> ActorRef<A> {
     launch(actor).0
 }
+
+struct StartGuard(Option<Process>);
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if let Some(process) = &self.0 {
+            process.kill();
+        }
+    }
+}
+
 /// Starts an actor and returns after initialization succeeds or fails.
+///
+/// This function is cancel-safe: dropping its future before it resolves kills
+/// the process.
 ///
 /// Dropping all actor references does not stop the process. Stop it with
 /// [`Process::stop`], [`Process::kill`], or a supervisor.
 pub async fn start<A: Actor>(actor: A) -> Result<ActorRef<A>, ExitReason> {
     let (handle, init) = launch(actor);
-    match init.await {
+    let mut guard = StartGuard(Some(handle.process()));
+    let result = match init.await {
         Ok(Ok(())) => Ok(handle),
         Ok(Err(_)) | Err(_) => Err(handle.wait().await),
-    }
+    };
+    guard.0 = None;
+    result
 }
