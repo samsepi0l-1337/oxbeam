@@ -102,3 +102,43 @@ async fn fx03_stop_interrupts_pending_root_start() {
     assert!(stopped.is_ok(), "stop timed out during root start");
     assert!(!app.is_running());
 }
+
+// Switch this test to `.start_timeout(Duration::from_millis(500))` in the logic step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fx04_recovers_after_a_root_start_hangs() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let factory_calls = Arc::clone(&calls);
+    let app = Application::start(
+        move || {
+            let call = factory_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 2 {
+                Supervisor::builder().child(ChildSpec::new("service", || async {
+                    std::future::pending::<()>().await;
+                    Ok(oxbeam::spawn(Service).process())
+                }))
+            } else {
+                working_root()
+            }
+        },
+        Backoff::new(),
+    )
+    .await
+    .expect("initial start failed");
+    app.supervisor().expect("initial root").process().kill();
+    let recovered = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if app.restarts() >= 1
+                && app
+                    .supervisor()
+                    .is_some_and(|root| root.process().is_alive())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(recovered.is_ok(), "root did not recover after a hung start");
+    assert!(calls.load(Ordering::SeqCst) >= 3);
+    app.stop().await;
+}
