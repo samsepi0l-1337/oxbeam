@@ -1,15 +1,19 @@
 use crate::{Actor, ActorRef, ExitReason, MonitorRef, Pid, Process, spawn};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 /// Context available to an actor.
 pub struct Context<A: Actor> {
     myself: ActorRef<A>,
-    trapping: bool,
+    pub(crate) trapping: Arc<AtomicBool>,
     pub(crate) reason: Option<ExitReason>,
 }
 impl<A: Actor> Context<A> {
     pub(crate) fn new(myself: ActorRef<A>) -> Self {
         Self {
             myself,
-            trapping: false,
+            trapping: Arc::new(AtomicBool::new(false)),
             reason: None,
         }
     }
@@ -31,11 +35,11 @@ impl<A: Actor> Context<A> {
     }
     /// Sets exit trapping.
     pub fn trap_exits(&mut self, trap: bool) {
-        self.trapping = trap;
+        self.trapping.store(trap, Ordering::Relaxed);
     }
     /// Returns whether exits are trapped.
     pub fn is_trapping_exits(&self) -> bool {
-        self.trapping
+        self.trapping.load(Ordering::Relaxed)
     }
     /// Links a process.
     pub fn link(&mut self, other: &Process) {

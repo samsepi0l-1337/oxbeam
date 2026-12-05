@@ -84,24 +84,12 @@ impl Process {
             tracing::error!(pid = %self.pid(), %reason, "process exited");
         }
         for (_, peer) in links {
-            peer.cell
-                .state
-                .lock()
-                .expect("process state poisoned")
-                .links
-                .remove(&self.pid());
             let _ = peer
                 .cell
                 .signal
                 .send(Signal::Exit(self.pid(), reason.clone()));
         }
         for (r, peer) in monitors {
-            peer.cell
-                .state
-                .lock()
-                .expect("process state poisoned")
-                .watching
-                .remove(&r);
             let _ = peer
                 .cell
                 .signal
@@ -135,13 +123,13 @@ impl Process {
         if mine.reason.is_some() {
             return;
         }
+        mine.links.insert(other.pid(), other.clone());
         if let Some(reason) = &theirs.reason {
             let _ = self
                 .cell
                 .signal
                 .send(Signal::Exit(other.pid(), reason.clone()));
         } else {
-            mine.links.insert(other.pid(), other.clone());
             theirs.links.insert(self.pid(), self.clone());
         }
     }
@@ -179,13 +167,16 @@ impl Process {
         } else {
             (&mut b, &mut a)
         };
+        if mine.reason.is_some() {
+            return r;
+        }
+        mine.watching.insert(r, other.clone());
         if let Some(reason) = &theirs.reason {
             let _ = self
                 .cell
                 .signal
                 .send(Signal::Down(r, other.pid(), reason.clone()));
-        } else if mine.reason.is_none() {
-            mine.watching.insert(r, other.clone());
+        } else {
             theirs.monitors.insert(r, self.clone());
         }
         r
@@ -206,6 +197,32 @@ impl Process {
                 .monitors
                 .remove(&r);
         }
+    }
+    pub(crate) fn take_link(&self, pid: Pid) -> bool {
+        self.cell
+            .state
+            .lock()
+            .expect("process state poisoned")
+            .links
+            .remove(&pid)
+            .is_some()
+    }
+    pub(crate) fn has_link(&self, pid: Pid) -> bool {
+        self.cell
+            .state
+            .lock()
+            .expect("process state poisoned")
+            .links
+            .contains_key(&pid)
+    }
+    pub(crate) fn take_monitor(&self, r: MonitorRef) -> bool {
+        self.cell
+            .state
+            .lock()
+            .expect("process state poisoned")
+            .watching
+            .remove(&r)
+            .is_some()
     }
     /// Returns the process identifier.
     pub fn pid(&self) -> Pid {
@@ -248,7 +265,9 @@ impl Process {
                 if let Some(reason) = rx.borrow_and_update().clone() {
                     return reason;
                 }
-                rx.changed().await.expect("process exit sender dropped");
+                if rx.changed().await.is_err() {
+                    return ExitReason::Killed;
+                }
             }
         }
     }
