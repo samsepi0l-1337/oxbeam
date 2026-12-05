@@ -12,6 +12,11 @@ pub struct Task<T> {
 }
 
 impl<T: Send + 'static> Task<T> {
+    pub(crate) fn from_handle(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
     /// Starts an asynchronous task.
     pub fn spawn<F>(future: F) -> Self
     where

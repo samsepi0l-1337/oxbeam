@@ -102,17 +102,22 @@ where
         let f = Arc::clone(&f);
         let semaphore = Arc::clone(&semaphore);
         async move {
-            let permit = semaphore
-                .acquire_owned()
+            let work = async move {
+                let permit = semaphore
+                    .acquire_owned()
+                    .await
+                    .expect("stream semaphore is never closed");
+                Task::spawn_blocking(move || {
+                    let _permit = permit;
+                    f(item)
+                })
                 .await
-                .expect("stream semaphore is never closed");
-            let task = Task::spawn_blocking(move || {
-                let _permit = permit;
-                f(item)
-            });
+            };
             match options.timeout {
-                Some(timeout) => task.join_timeout(timeout).await,
-                None => task.await,
+                Some(timeout) => tokio::time::timeout(timeout, work)
+                    .await
+                    .unwrap_or(Err(TaskError::Timeout)),
+                None => work.await,
             }
         }
     });

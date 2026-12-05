@@ -35,6 +35,9 @@ impl TaskSupervisor {
         }
     }
     /// Starts a child without returning its result; panics do not reach the caller.
+    ///
+    /// # Panics
+    /// Panics if called outside a Tokio runtime.
     pub fn start_child<F>(&self, future: F) -> Result<(), TaskSupervisorError>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -43,11 +46,15 @@ impl TaskSupervisor {
         Ok(())
     }
     /// Starts an unlinked child whose result or panic is returned to its caller.
+    ///
+    /// # Panics
+    /// Panics if called outside a Tokio runtime.
     pub fn async_nolink<F, T>(&self, future: F) -> Result<Task<T>, TaskSupervisorError>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
+        let runtime = tokio::runtime::Handle::current();
         let mut state = self
             .inner
             .state
@@ -64,7 +71,7 @@ impl TaskSupervisor {
         {
             return Err(TaskSupervisorError::MaxChildren);
         }
-        let task = Task::spawn(future);
+        let task = Task::from_handle(runtime.spawn(future));
         state.children.push(task.abort_handle());
         Ok(task)
     }
