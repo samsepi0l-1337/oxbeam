@@ -140,7 +140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Strategies.** `OneForOne` restarts only the child that exited. `OneForAll` stops the other children (in reverse order) and restarts all of them in order. `RestForOne` stops and restarts the child that exited and every child started after it. In both group strategies, `Temporary` children in the affected group are stopped and removed, not restarted.
+**Strategies.** `OneForOne` restarts only the child that exited. `OneForAll` stops the other children (in reverse order) and restarts all of them in order. `RestForOne` stops the live children after the one that exited (in reverse order), then restarts the exited child and the eligible later children in list order. In both group strategies, `Temporary` children in the affected group are stopped and removed, not restarted.
 
 **Restart policies.** `Permanent` (the default) always restarts. `Transient` restarts only after an abnormal exit, meaning any reason other than `Normal` or `Shutdown`. `Temporary` never restarts and is removed from the child list.
 
@@ -213,7 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`call_named` looks up the name again for every attempt. It retries after any `CallError` (`NoProc`, `Exited` or `Timeout`) and when no process is registered, with exponential backoff from `initial_backoff` up to `max_backoff`, until `deadline` expires. It then returns `CallNamedError::DeadlineExceeded { attempts, last }`. Each attempt, including any wait for the process to exit, is bounded by the time remaining before the deadline, so `call_named` returns by the deadline plus scheduling jitter. Defaults: deadline 30 s, attempt timeout 1 s, backoff 1 ms to 100 ms. `A::Call` must be `Clone`, because the message is cloned for each attempt. A zero deadline makes no attempt.
+`call_named` looks up the name again for every attempt. It retries after any `CallError` (`NoProc`, `Exited` or `Timeout`) and when no process is registered, with exponential backoff from `initial_backoff` up to `max_backoff`, until `deadline` expires. It then returns `CallNamedError::DeadlineExceeded { attempts, last }`. Both backoff settings have a 1 ms floor. The first delay is `initial_backoff` capped at the effective `max_backoff`, and each sleep is also capped by the time left before the deadline. The deadline bounds the asynchronous waits: the backoff sleeps, each call, and any wait for the process to exit. It does not bound synchronous work such as `A::Call::clone()`, so `call_named` returns by the deadline plus the time that synchronous work takes plus scheduling jitter. Defaults: deadline 30 s, attempt timeout 1 s, backoff 1 ms to 100 ms. `A::Call` must be `Clone`, because the message is cloned for each attempt. A zero deadline makes no attempt.
 
 **Retries are not exactly once, and not guaranteed to deliver.** A retried call can run a handler more than once. After a `Timeout`, the first attempt may still run when the retry starts. After `Exited`, any side effects the handler caused before the crash stay. A failed call may also never reach any handler: if no process is registered for the whole deadline, the result is `DeadlineExceeded { attempts: 0, .. }`. Make retried requests idempotent, or include a request id that the actor deduplicates. In-memory actor state does not survive a restart. A restarted actor starts from what its start closure builds.
 
@@ -258,7 +258,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - The first start must succeed. If the root supervisor fails to start, its `StartError` is returned to you and is not retried. The factory runs directly in your task for the first start, so a panic in the factory during that start unwinds into the caller instead of becoming a `StartError`.
 - After that, the root is restarted whenever it exits for any reason other than `ApplicationRef::stop`. Restart attempts run in their own task and catch panics, so this includes intensity escalation, a failed restart attempt and a panic in the factory during a restart.
-- The delay starts at `initial` and doubles up to `max`. It resets to `initial` once a root has stayed up for `reset_after`. A restart attempt that takes longer than `start_timeout` is aborted and retried. Defaults: 10 ms, 5 s, 30 s, 30 s.
+- The delay starts at `initial` and doubles up to `max`. It resets to `initial` once a root has stayed up for `reset_after`. When a restart attempt takes longer than `start_timeout`, `Application` requests its cancellation (abort), and the next attempt starts after the cancelled attempt has ended. Cancellation takes effect only when the attempt yields. An attempt that blocks a worker thread synchronously and never yields cannot be cancelled, so no further restart happens. Async code cannot bound it. Defaults: 10 ms, 5 s, 30 s, 30 s.
 - `supervisor()` returns the current root, or `None` while a restart is in progress. `restarts()` counts the root exits that triggered a restart. `is_running()` turns false after `stop()`.
 - Dropping every `ApplicationRef` does not stop the restart loop. Call `stop()` to end it.
 
@@ -287,8 +287,8 @@ async fn main() {
 }
 ```
 
-- **Per-item isolation.** If an item panics, either inside its future or while the closure builds that future, the item yields `Err(TaskError::Panicked(msg))`. An item that exceeds the timeout yields `Err(TaskError::Timeout)` and its task is aborted. Abort takes effect at the task's next yield point, so a timed-out item may keep running briefly after its result is reported. Other items are not affected.
-- **Concurrency.** At most `max_concurrency` item futures are in flight at once. Because a timed-out task can run briefly past its abort, the number of tasks actually executing can momentarily exceed this bound. The default is the number of available CPUs, and `max_concurrency(0)` panics.
+- **Per-item isolation.** If an item panics, either inside its future or while the closure builds that future, the item yields `Err(TaskError::Panicked(msg))`. An item that exceeds the timeout yields `Err(TaskError::Timeout)` and its task is aborted. Abort takes effect at the task's next yield point, so a timed-out task can continue until its current poll returns, after its result has been reported. Other items are not affected.
+- **Concurrency.** `max_concurrency` bounds the number of buffered item futures. It does not bound tasks that are still running after a timeout, so more tasks than `max_concurrency` can be executing at once. The default is the number of available CPUs, and `max_concurrency(0)` panics.
 - **Ordering.** With `ordered(true)` (the default), results come back in input order. With `ordered(false)`, they come back in completion order.
 - **Timeout.** The default is `Some(5 s)` per item. `None` disables it.
 - **Closure bounds.** The closure is `Fn + Send + Sync + 'static`, because each item's task calls it through a shared `Arc`. Clone any captured state you need inside the `async move` block.
@@ -315,11 +315,11 @@ When the limit is reached, spawning returns `TaskSupervisorError::MaxChildren`. 
 
 **What the design covers.** oxbeam removes every path we know of, and the test suite exercises, by which a process crash or a cancellation leaves a service permanently down:
 
-- A panic in a handler stops only that process, and its supervisor restarts it unless the child is `Temporary`, in which case it is removed.
+- A panic in a handler exits that actor. What the supervisor does next depends on the child's restart policy, the strategy and the restart intensity. Under `OneForAll`, for example, it also stops and restarts healthy siblings.
 - A panic in a `ChildSpec` start closure is a failed start with `ExitReason::Panic`. During a restart, it counts toward restart intensity and the restart is retried under the intensity rules. During the initial supervisor start, it is not retried: `start()` returns `StartError::ChildFailed`.
-- A crash storm beyond restart intensity escalates up the tree. At the top, `Application` restarts the root with backoff and never gives up, including when the factory panics during a restart, and when a restart attempt hangs: an attempt that exceeds `Backoff::start_timeout` is aborted and retried.
+- A crash storm beyond restart intensity escalates up the tree. At the top, `Application` restarts the root with backoff and never gives up, including when the factory panics during a restart. When an attempt exceeds `Backoff::start_timeout`, `Application` requests its cancellation and retries after the attempt ends. An attempt that blocks a worker thread synchronously and never yields cannot be cancelled, and the restart loop waits for it indefinitely.
 - Dropping a pending `oxbeam::start` future kills the half-started process. Supervisor child starts run in guarded tasks, so if a start is cancelled, the `Process` its closure returns is killed. A closure that spawns something and never returns its `Process` can still leave that process running. A trapping child that ignores exit signals can survive a cancelled initial supervisor start.
-- Clients that use `call_named` keep finding the current process across restarts until their deadline, and get an answer or an error by the deadline plus scheduling jitter.
+- Clients that use `call_named` keep finding the current process across restarts until their deadline, and get an answer or an error by the deadline plus any synchronous work (such as cloning the message) plus scheduling jitter.
 
 Fault-injection tests pin these behaviours: `crates/oxbeam/tests/acceptance.rs` (random panics under concurrent load, crash storms that take down the root, a full tree under `async_stream` fan-out), `crates/oxbeam/tests/application_faults.rs`, `crates/oxbeam-supervisor/tests/{cancel,stale_signals,management}.rs`, `crates/oxbeam-core/tests/start_guard.rs` and `crates/oxbeam-task/tests/closure_panic.rs`.
 
@@ -357,7 +357,7 @@ For availability targets beyond what one machine can deliver, run several nodes 
 - **`terminate`** runs on a graceful stop: `ctx.stop`, `ActorRef::stop` / `Process::stop`, or a fatal exit signal from a link. It does not run after a panic, after `kill`, or when `init` fails.
 - **Cancellation at an await point.** A stop request or a fatal linked exit does not wait for the current handler to finish. When the process observes the signal while the handler is suspended at an `.await`, the handler's future is dropped without being polled again, and then `terminate` runs with that reason. Keep the state that `terminate` relies on consistent at every await point. `ctx.stop(reason)` from inside a handler takes effect after that handler returns.
 - **`init`.** If `init` returns `Err(reason)` or calls `ctx.stop(reason)`, `start` returns `Err(reason)` and the process is dead. `spawn` does not wait for `init`.
-- **Call timeouts.** A timed-out `call` does not withdraw the message, which stays queued. If the handler runs later, its reply is discarded. If the process stops first, the handler never runs. A bare `ActorRef::call_timeout` can also wait past its timeout: if the reply channel closes because the process is exiting, it waits for the process to exit to report `Exited(reason)` (issue #33). `call_named` bounds this wait by its deadline.
+- **Call timeouts.** A call timeout does not withdraw a queued call or cancel a handler that is already running. A queued call can still be handled later, and any late reply is discarded. A bare `ActorRef::call_timeout` can also wait past its timeout: if the reply channel closes because the process is exiting, it waits for the process to exit to report `Exited(reason)` (issue #33). `call_named` bounds this wait by its deadline.
 - **Mailboxes are unbounded**, as in Erlang. A process that receives faster than it handles grows without limit. Apply backpressure with `call` (which waits for the reply) or a bound in your own protocol.
 - **Logging.** Abnormal exits are reported with `tracing::error!` and other exits with `tracing::debug!`. Install a `tracing` subscriber to see crash reports.
 
