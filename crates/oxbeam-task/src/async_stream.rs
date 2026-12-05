@@ -50,23 +50,25 @@ impl StreamOptions {
     }
 }
 /// Runs asynchronous work for each input as a stream.
+/// Panics in the closure or its future are isolated to the corresponding item.
 pub fn async_stream<I, F, Fut, T>(
     inputs: I,
     options: StreamOptions,
-    mut f: F,
+    f: F,
 ) -> impl Stream<Item = Result<T, TaskError>> + Send + 'static
 where
     I: IntoIterator,
     I::IntoIter: Send + 'static,
     I::Item: Send + 'static,
-    F: FnMut(I::Item) -> Fut + Send + 'static,
+    F: Fn(I::Item) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
+    let f = Arc::new(f);
     let work = stream::iter(inputs).map(move |item| {
-        let future = f(item);
+        let f = Arc::clone(&f);
         async move {
-            let task = Task::spawn(future);
+            let task = Task::spawn(async move { f(item).await });
             match options.timeout {
                 Some(timeout) => task.join_timeout(timeout).await,
                 None => task.await,
