@@ -178,3 +178,52 @@ async fn ac07_len_and_is_empty_count_live_entries() {
     .expect("registry did not become empty");
     assert_eq!(registry.len(), 0);
 }
+
+#[tokio::test]
+async fn whereis_clones_only_the_first_live_value() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Value(usize, Arc<AtomicUsize>);
+    impl Clone for Value {
+        fn clone(&self) -> Self {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            Self(self.0, Arc::clone(&self.1))
+        }
+    }
+
+    let registry = Registry::new(Keys::Duplicate);
+    let first = actor().await.process();
+    let rest = actor().await.process();
+    let clones = Arc::new(AtomicUsize::new(0));
+    registry
+        .register("key", &first, Value(0, Arc::clone(&clones)))
+        .unwrap();
+    for i in 1..4096 {
+        registry
+            .register("key", &rest, Value(i, Arc::clone(&clones)))
+            .unwrap();
+    }
+    let (owner, value) = registry.whereis(&"key").unwrap();
+    assert_eq!((owner, value.0), (first.clone(), 0));
+    assert_eq!(clones.swap(0, Ordering::Relaxed), 1);
+    assert!(registry.whereis(&"absent").is_none());
+    assert_eq!(clones.load(Ordering::Relaxed), 0);
+
+    first.stop(ExitReason::Normal);
+    wait_for_exit(&first).await;
+    let (owner, value) = registry.whereis(&"key").unwrap();
+    assert_eq!((owner, value.0), (rest.clone(), 1));
+    assert_eq!(clones.swap(0, Ordering::Relaxed), 1);
+
+    let mut visited = Vec::new();
+    registry.dispatch(&"key", |_, value| visited.push(value.0));
+    assert_eq!(visited, (1..4096).collect::<Vec<_>>());
+    assert_eq!(clones.swap(0, Ordering::Relaxed), 4095);
+    assert!(!registry.is_empty());
+    registry.unregister(&"key", rest.pid());
+    assert!(registry.is_empty());
+    assert!(registry.whereis(&"key").is_none());
+}

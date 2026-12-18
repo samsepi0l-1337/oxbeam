@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use oxbeam_core::{Pid, Process};
 
@@ -47,6 +47,13 @@ where
         }
     }
 
+    fn state(&self) -> MutexGuard<'_, State<K, V>> {
+        self.inner
+            .state
+            .lock()
+            .expect("registry state lock poisoned")
+    }
+
     /// Returns the key mode.
     pub fn keys_mode(&self) -> Keys {
         self.inner.keys
@@ -57,11 +64,7 @@ where
     /// Panics outside a tokio runtime when spawning the exit watcher.
     pub fn register(&self, key: K, process: &Process, value: V) -> Result<(), RegisterError> {
         let handle = tokio::runtime::Handle::current();
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("registry state lock poisoned");
+        let mut state = self.state();
         if !process.is_alive() {
             return Err(RegisterError::NoProc);
         }
@@ -100,11 +103,7 @@ where
 
     /// Removes entries for the process under the key.
     pub fn unregister(&self, key: &K, pid: Pid) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("registry state lock poisoned");
+        let mut state = self.state();
         if let Some(entries) = state.entries.get_mut(key) {
             entries.retain(|(process, _)| process.pid() != pid);
             if entries.is_empty() {
@@ -115,11 +114,7 @@ where
 
     /// Returns the live entries under the key.
     pub fn lookup(&self, key: &K) -> Vec<(Process, V)> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .expect("registry state lock poisoned");
+        let state = self.state();
         state
             .entries
             .get(key)
@@ -132,7 +127,12 @@ where
 
     /// Returns the first live entry under the key.
     pub fn whereis(&self, key: &K) -> Option<(Process, V)> {
-        self.lookup(key).into_iter().next()
+        self.state()
+            .entries
+            .get(key)?
+            .iter()
+            .find(|(process, _)| process.is_alive())
+            .cloned()
     }
 
     /// Calls the callback for each live entry under the key.
@@ -144,11 +144,7 @@ where
 
     /// Returns the keys registered by the process.
     pub fn keys(&self, pid: Pid) -> Vec<K> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .expect("registry state lock poisoned");
+        let state = self.state();
         state
             .entries
             .iter()
@@ -163,11 +159,7 @@ where
 
     /// Returns the number of live entries.
     pub fn len(&self) -> usize {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .expect("registry state lock poisoned");
+        let state = self.state();
         state
             .entries
             .values()
@@ -178,6 +170,11 @@ where
 
     /// Returns whether there are no live entries.
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        !self
+            .state()
+            .entries
+            .values()
+            .flatten()
+            .any(|(process, _)| process.is_alive())
     }
 }
